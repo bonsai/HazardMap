@@ -1,0 +1,128 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>NPP Hazard Map JP — 50km Rings + Wind Bend</title>
+<style>
+  html,body{margin:0;height:100%;background:#fff;font:14px/1.4 system-ui}
+  #ui{position:fixed;inset:auto 8px 8px 8px;display:flex;gap:12px;flex-wrap:wrap;
+      background:#fff9;border:1px solid #ccc;padding:8px 10px;border-radius:10px}
+  label{display:flex;align-items:center;gap:6px}
+  svg{width:100vw;height:100vh;display:block}
+  .plant{pointer-events:none}
+  .dot{fill:#000}
+  .lbl{font-size:10px;paint-order:stroke;stroke:#fff;stroke-width:2px}
+</style>
+<div id="ui">
+  <label><input type="checkbox" id="wind"> 風で曲げる(Bend)</label>
+  <label>風向 dir°<input type="range" id="dir" min="0" max="360" value="90"></label>
+  <label>強さ stretch<input type="range" id="str" min="0" max="0.9" step="0.05" value="0.5"></label>
+</div>
+<svg id="map" viewBox="0 0 900 1200"></svg>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script>
+(async () => {
+  const svg = d3.select("#map");
+  // --- 1) 白地図（都道府県GeoJSONを軽量取得）
+  const jp = await fetch("https://raw.githubusercontent.com/dataofjapan/land/master/japan.geojson").then(r=>r.json());
+  const gMap = svg.append("g");
+  const proj = d3.geoMercator().center([137, 37]).scale(1700).translate([450, 600]); // 日本にフィット
+  const path = d3.geoPath(proj);
+  gMap.selectAll("path").data(jp.features).enter().append("path")
+      .attr("d", path).attr("fill","#fff").attr("stroke","#999").attr("stroke-width",0.5);
+
+  // --- 2) 原発座標（代表点, lon, lat）
+  const plants = [
+    ["泊(北海道)",140.513,43.021],
+    ["東通(青森)",141.366,41.188],
+    ["女川(宮城)",141.504,38.431],
+    ["福島第一",141.032,37.421],
+    ["福島第二",141.017,37.316],
+    ["東海(茨城)",140.587,36.467],
+    ["柏崎刈羽(新潟)",138.596,37.426],
+    ["志賀(石川)",136.685,37.077],
+    ["敦賀(福井)",136.061,35.645],
+    ["美浜(福井)",135.974,35.702],
+    ["大飯(福井)",135.647,35.540],
+    ["高浜(福井)",135.556,35.490],
+    ["浜岡(静岡)",138.143,34.627],
+    ["島根(松江)",132.999,35.574],
+    ["伊方(愛媛)",132.352,33.488],
+    ["玄海(佐賀)",130.197,33.510],
+    ["川内(鹿児島)",130.183,31.830],
+  ];
+
+  // --- 3) 色とグラデ定義（内側ほど濃い）
+  const defs = svg.append("defs");
+  const rings = [50,100,150,200]; // km
+  const hue = d3.scaleLinear().domain([0, plants.length]).range([0, 330]);
+
+  // --- 4) km→px 換算（メルカトル: 緯度依存を軽量近似）
+  const km2px = (km, lat) => {
+    // 経度方向 1° ≈ 111km*cos(lat), 緯度方向 1° ≈ 111km
+    const dDeg = km/111;
+    const p0 = proj([137, lat]);
+    const p1 = proj([137+dDeg, lat]);
+    return Math.hypot(p1[0]-p0[0], p1[1]-p0[1]);
+  };
+
+  // --- 5) 風で曲げ（円→楕円スケール＋回転）
+  const windChk = document.querySelector('#wind');
+  const dir = document.querySelector('#dir'); // 風向(度)
+  const str = document.querySelector('#str'); // 伸長(0..0.9)
+
+  function draw() {
+    svg.selectAll(".plant").remove();
+    plants.forEach((p,i)=>{
+      const [name, lon, lat] = p;
+      const [x,y] = proj([lon,lat]);
+      // gradient作成（サイトごとに色）
+      const gid = "g"+i;
+      const c = d3.hsl(hue(i),0.8,0.5).formatHex();
+      const grad = defs.append("radialGradient").attr("id", gid)
+         .attr("fx","50%").attr("fy","50%");
+      grad.append("stop").attr("offset","0%").attr("stop-color", c).attr("stop-opacity",0.35);
+      grad.append("stop").attr("offset","25%").attr("stop-color", c).attr("stop-opacity",0.25);
+      grad.append("stop").attr("offset","50%").attr("stop-color", c).attr("stop-opacity",0.13);
+      grad.append("stop").attr("offset","100%").attr("stop-color", c).attr("stop-opacity",0.05);
+
+      const g = svg.append("g").attr("class","plant");
+      // 風モード：楕円（stretchで長短半径を変え、dirで回転）
+      const useWind = windChk.checked;
+      const angle = (+dir.value) * Math.PI/180;
+      const s = +str.value;
+      // 円半径(px)をサイト緯度で近似
+      const r200 = km2px(200, lat);
+      const rx = useWind ? r200*(1+s) : r200;
+      const ry = useWind ? r200*(1-s) : r200;
+      // 大きな楕円1枚に radialGradient を適用（簡潔＆高速）
+      g.append("ellipse")
+        .attr("cx", x).attr("cy", y).attr("rx", rx).attr("ry", ry)
+        .attr("fill", `url(#${gid})`)
+        .attr("transform", useWind ? `rotate(${+dir.value},${x},${y})` : null);
+
+      // 50kmごとガイド線（細破線）
+      rings.forEach(km=>{
+        const r = km2px(km, lat);
+        const erx = useWind ? r*(1+s) : r;
+        const ery = useWind ? r*(1-s) : r;
+        g.append(useWind?"ellipse":"circle")
+          .attr("cx", x).attr("cy", y)
+          .attr(useWind?"rx":"r", erx)
+          .attr(useWind?"ry":null, useWind?ery:null)
+          .attr("fill","none").attr("stroke", c).attr("opacity",0.4)
+          .attr("stroke-dasharray","2,4")
+          .attr("transform", useWind ? `rotate(${+dir.value},${x},${y})` : null);
+      });
+
+      // 中心点＆ラベル
+      g.append("circle").attr("class","dot").attr("cx",x).attr("cy",y).attr("r",2);
+      g.append("text").attr("class","lbl").attr("x",x+4).attr("y",y-4).text(name);
+    });
+  }
+
+  draw();
+  document.getElementById('wind').oninput =
+  document.getElementById('dir').oninput  =
+  document.getElementById('str').oninput  = () => { defs.selectAll("*").remove(); draw(); };
+})();
+</script>
